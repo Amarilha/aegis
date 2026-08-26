@@ -1,0 +1,21 @@
+version: "aegis/v1alpha1"
+metadata:
+  id: "owasp-a03-sqli-001"
+  name: "SQL Injection - Union Based"
+  severity: "critical"
+  category: "injection"
+  tags: ["owasp-a03", "sqli", "union"]
+spec:
+  condition: |
+    request.path.matches(".*/api/.*") &&
+    (request.query.has("id") || request.body.has("id")) &&
+    (request.query["id"].matches("(?i)union.*select") ||
+     request.body["id"].matches("(?i)union.*select"))
+  action: "block"
+  response:
+    status: 403
+    body: '{"error": "Blocked by Aegis", "rule_id": "owasp-a03-sqli-001"}'
+  observability:
+    metric_labels:
+      - "rule_category=injection"
+      - "rule_severity=critical"
