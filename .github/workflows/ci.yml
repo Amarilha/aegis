@@ -24,8 +24,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: Run CEL linter
         run: |
-          if [ -f ./controller/cmd/cel-lint/main.go ]; then
-            go run ./controller/cmd/cel-lint ./rules/...
+          if [ -f ./controller/cmd/cel-lint/go.mod ]; then
+            cd ./controller/cmd/cel-lint && go run . ./rules/...
           else
             echo "CEL linter not yet implemented, skipping"
           fi
