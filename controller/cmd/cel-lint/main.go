@@ -4,12 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker/decls"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
 	"gopkg.in/yaml.v3"
 )
 
@@ -52,9 +48,10 @@ func main() {
 		os.Exit(0)
 	}
 	
+	// Create CEL environment with basic types
 	env, err := cel.NewEnv(
-		decls.NewVariable("request", decls.NewObjectType("aegis.Request")),
-		decls.NewVariable("response", decls.NewObjectType("aegis.Response")),
+		cel.Variable("request", cel.DynType),
+		cel.Variable("response", cel.DynType),
 	)
 	if err != nil {
 		fmt.Printf("Failed to create CEL env: %v\n", err)
@@ -84,7 +81,7 @@ func main() {
 			continue
 		}
 		
-		checked, issues := env.Check(ast)
+		_, issues = env.Check(ast)
 		if issues != nil && issues.Err() != nil {
 			fmt.Printf("CEL type-check error in %s (rule %s): %v\n", file, rule.Metadata.ID, issues.Err())
 			hasErrors = true
