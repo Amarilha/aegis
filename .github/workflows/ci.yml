@@ -265,9 +265,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Generate SLSA provenance
-        uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v1.9.0
-        with:
-          provenance-name: intoto.jsonl
+        run: echo "SLSA provenance generation not yet configured - requires reusable workflow setup"
 
   slsa-verify:
     name: SLSA Verify
