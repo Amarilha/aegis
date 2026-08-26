@@ -1,0 +1,25 @@
+[package]
+name = "aegis-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Aegis WASM module - deep inspection, CEL evaluation, regex (RE2)"
+license = "MIT"
+
+[dependencies]
+proxy-wasm = { workspace = true }
+wasm-bindgen = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+cel-go = "0.1"  # Will be replaced with actual WASM-compatible CEL implementation
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,21 @@
+apiVersion: v2
+name: aegis
+description: Aegis - WAF-as-Code for Cloud-Native
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - waf
+  - security
+  - ebpf
+  - wasm
+  - cel
+  - gitops
+  - cloud-native
+maintainers:
+  - name: Amarilha
+    email: igor.amarilha@example.com
+    url: https://github.com/Amarilha/aegis
+home: https://github.com/Amarilha/aegis
+sources:
+  - https://github.com/Amarilha/aegis

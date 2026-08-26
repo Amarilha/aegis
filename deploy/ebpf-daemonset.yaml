@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aegis-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aegis-rules
+  namespace: aegis-system
+data:
+  rules.yaml: |
+    # Rules will be populated by aegis-controller from Git
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: aegis-ebpf
+  namespace: kube-system
+  labels:
+    app: aegis-ebpf
+    component: data-plane
+spec:
+  selector:
+    matchLabels:
+      app: aegis-ebpf
+      component: data-plane
+  template:
+    metadata:
+      labels:
+        app: aegis-ebpf
+        component: data-plane
+      annotations:
+        seccomp.security.alpha.kubernetes.io/pod: runtime/default
+    spec:
+      serviceAccountName: aegis-ebpf
+      hostNetwork: true
+      hostPID: true
+      initContainers:
+        - name: bpffs-mount
+          image: busybox:1.36
+          command: ["sh", "-c", "mount -t bpf bpffs /sys/fs/bpf || true"]
+          securityContext:
+            privileged: true
+            runAsUser: 0
+      containers:
+        - name: aegis-ebpf-xdp
+          image: ghcr.io/amarilha/aegis/aegis-ebpf-xdp:dev
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+            capabilities:
+              add:
+                - BPF
+                - PERFMON
+                - NET_ADMIN
+                - NET_RAW
+                - SYS_RESOURCE
+                - CAP_DAC_OVERRIDE
+            runAsUser: 0
+          env:
+            - name: BPF_MAP_ROOT
+              value: "/sys/fs/bpf/aegis"
+          volumeMounts:
+            - name: bpffs
+              mountPath: /sys/fs/bpf
+            - name: lib-modules
+              mountPath: /lib/modules
+              readOnly: true
+        - name: aegis-ebpf-tc
+          image: ghcr.io/amarilha/aegis/aegis-ebpf-tc:dev
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+            capabilities:
+              add:
+                - BPF
+                - PERFMON
+                - NET_ADMIN
+                - NET_RAW
+                - SYS_RESOURCE
+                - CAP_DAC_OVERRIDE
+            runAsUser: 0
+          env:
+            - name: BPF_MAP_ROOT
+              value: "/sys/fs/bpf/aegis"
+          volumeMounts:
+            - name: bpffs
+              mountPath: /sys/fs/bpf
+            - name: lib-modules
+              mountPath: /lib/modules
+              readOnly: true
+      volumes:
+        - name: bpffs
+          hostPath:
+            path: /sys/fs/bpf
+            type: DirectoryOrCreate
+        - name: lib-modules
+          hostPath:
+            path: /lib/modules
+            type: Directory
+      tolerations:
+        - operator: Exists
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values: ["amd64", "arm64"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aegis-ebpf
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aegis-ebpf
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "pods", "namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aegis-ebpf
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aegis-ebpf
+subjects:
+  - kind: ServiceAccount
+    name: aegis-ebpf
+    namespace: kube-system

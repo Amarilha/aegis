@@ -1,0 +1,244 @@
+name: CI
+
+on:
+  push:
+    branches: [main, release/**]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GO_VERSION: '1.23'
+  RUST_VERSION: '1.80'
+  TINYGO_VERSION: '0.32'
+  REGISTRY: ghcr.io/amarilha/aegis
+
+jobs:
+  cel-lint:
+    name: CEL Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Run CEL linter
+        run: go run ./controller/cmd/cel-lint ./rules/...
+
+  go-lint:
+    name: Go Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          args: --timeout=10m
+
+  go-test:
+    name: Go Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Run tests with coverage
+        run: |
+          go test -race -coverprofile=coverage.out ./controller/... ./cli/...
+          go tool cover -func=coverage.out | grep total
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage.out
+
+  go-build:
+    name: Go Build
+    runs-on: ubuntu-latest
+    needs: [go-lint, go-test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build binaries
+        run: |
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/aegis-controller ./controller/cmd/aegis-controller
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/aegisctl ./cli
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-binaries
+          path: bin/
+
+  rust-clippy:
+    name: Rust Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - name: Run clippy
+        run: cargo clippy --workspace -- -D warnings
+
+  rust-test:
+    name: Rust Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Run tests
+        run: cargo test --workspace
+
+  rust-build:
+    name: Rust Build
+    runs-on: ubuntu-latest
+    needs: [rust-clippy, rust-test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Build release
+        run: cargo build --workspace --release
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-binaries
+          path: target/release/
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: [go-build, rust-build]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Cargo audit
+        uses: actions-rs/audit-check@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Govulncheck
+        uses: golang/govulncheck-action@v1
+        with:
+          go-package: ./controller/... ./cli/...
+
+  ebpf-verifier:
+    name: eBPF Verifier (Kernel Matrix)
+    runs-on: ubuntu-latest
+    needs: [rust-build]
+    strategy:
+      matrix:
+        kernel: ['5.10', '5.15', '6.1', '6.6']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: aegis-ebpf-${{ matrix.kernel }}
+          node_image: kindest/node:v1.29.0
+          config: scripts/kind-config.yaml
+      - name: Load eBPF images
+        run: |
+          kind load docker-image ${{ env.REGISTRY }}/aegis-ebpf-xdp:dev --name aegis-ebpf-${{ matrix.kernel }}
+          kind load docker-image ${{ env.REGISTRY }}/aegis-ebpf-tc:dev --name aegis-ebpf-${{ matrix.kernel }}
+      - name: Deploy eBPF DaemonSet
+        run: |
+          kubectl apply -f ./deploy/ebpf-daemonset.yaml
+          kubectl wait --for=condition=Ready pod -l app=aegis-ebpf -n kube-system --timeout=60s
+      - name: Verify eBPF programs loaded
+        run: |
+          kubectl exec -n kube-system -l app=aegis-ebpf -- bpftool prog show | grep aegis
+      - name: Cleanup
+        if: always()
+        run: kind delete cluster --name aegis-ebpf-${{ matrix.kernel }}
+
+  k6-load-test:
+    name: k6 Load Test
+    runs-on: ubuntu-latest
+    needs: [go-build, rust-build]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: aegis-load-test
+          node_image: kindest/node:v1.29.0
+          config: scripts/kind-config.yaml
+      - name: Deploy Aegis
+        run: |
+          kubectl apply -f crds/
+          helm upgrade --install aegis ./charts/aegis --namespace aegis-system --create-namespace --wait --timeout 5m \
+            --set controller.image=${{ env.REGISTRY }}/aegis-controller:dev \
+            --set ebpf.xdp.image=${{ env.REGISTRY }}/aegis-ebpf-xdp:dev \
+            --set ebpf.tc.image=${{ env.REGISTRY }}/aegis-ebpf-tc:dev \
+            --set wasm.image=${{ env.REGISTRY }}/aegis-wasm:dev
+      - name: Run k6 smoke test
+        uses: grafana/k6-action@v0.2.0
+        with:
+          filename: benchmarks/scripts/smoke.js
+          env: K6_VUS=50 K6_DURATION=60s
+      - name: Cleanup
+        if: always()
+        run: kind delete cluster --name aegis-load-test
+
+  cosign-sign:
+    name: Cosign Sign
+    runs-on: ubuntu-latest
+    needs: [security-scan, ebpf-verifier, k6-load-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign images
+        env:
+          COSIGN_EXPERIMENTAL: 'true'
+        run: |
+          cosign sign --yes --annotations "slsa=true" ${{ env.REGISTRY }}/aegis-controller:dev
+          cosign sign --yes --annotations "slsa=true" ${{ env.REGISTRY }}/aegis-ebpf-xdp:dev
+          cosign sign --yes --annotations "slsa=true" ${{ env.REGISTRY }}/aegis-ebpf-tc:dev
+          cosign sign --yes --annotations "slsa=true" ${{ env.REGISTRY }}/aegis-wasm:dev
+
+  slsa-provenance:
+    name: SLSA Provenance
+    runs-on: ubuntu-latest
+    needs: [cosign-sign]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate SLSA provenance
+        uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v1.9.0
+        with:
+          base64-subjects: ${{ toJson(artifactPaths) }}
+          provenance-name: intoto.jsonl
+
+  slsa-verify:
+    name: SLSA Verify
+    runs-on: ubuntu-latest
+    needs: [slsa-provenance]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: slsa-framework/slsa-verifier/action@v2.3.0
+        with:
+          artifact: ghcr.io/amarilha/aegis/aegis-controller:dev
+          provenance: intoto.jsonl

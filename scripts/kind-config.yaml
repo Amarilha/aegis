@@ -1,0 +1,45 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: aegis-dev
+# Use a node image with kernel 6.6+ for eBPF CO-RE support
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.29.0
+    extraMounts:
+      - hostPath: /sys/fs/bpf
+        containerPath: /sys/fs/bpf
+        readOnly: false
+      - hostPath: /lib/modules
+        containerPath: /lib/modules
+        readOnly: true
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        cgroupDriver: systemd
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            allow-privileged: "true"
+  - role: worker
+    image: kindest/node:v1.29.0
+    extraMounts:
+      - hostPath: /sys/fs/bpf
+        containerPath: /sys/fs/bpf
+        readOnly: false
+      - hostPath: /lib/modules
+        containerPath: /lib/modules
+        readOnly: true
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        cgroupDriver: systemd
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            allow-privileged: "true"
+# Enable feature gates for eBPF
+featureGates:
+  "KubeletInUserNamespace": true
+  "UserNamespacesStatelessPodsSupport": true

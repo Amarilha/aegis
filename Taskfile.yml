@@ -1,0 +1,295 @@
+version: '3'
+
+vars:
+  GO_VERSION: '1.23'
+  RUST_VERSION: '1.80'
+  TINYGO_VERSION: '0.32'
+  KIND_VERSION: 'v0.24.0'
+  KUBECTL_VERSION: 'v1.29.0'
+  HELM_VERSION: 'v3.14.0'
+  COSIGN_VERSION: 'v2.2.0'
+  SLSA_VERIFIER_VERSION: 'v2.3.0'
+  TRIVY_VERSION: 'v0.52.0'
+  K6_VERSION: 'v0.50.0'
+
+  REGISTRY: 'ghcr.io/amarilha/aegis'
+  VERSION: 'dev'
+  GIT_COMMIT: '{{.GIT_COMMIT}}'
+  BUILD_DATE: '{{.BUILD_DATE}}'
+
+tasks:
+  # ============================================================
+  # DEVELOPMENT SETUP
+  # ============================================================
+  dev-setup:
+    desc: Create kind cluster and load local images
+    cmds:
+      - task: kind-create
+      - task: kind-load-images
+      - task: helm-install-crds
+      - task: helm-deploy-dev
+
+  kind-create:
+    desc: Create kind cluster with eBPF support
+    cmds:
+      - kind create cluster --name aegis-dev --image kindest/node:{{.KUBECTL_VERSION}} --config=scripts/kind-config.yaml --wait 120s
+
+  kind-load-images:
+    desc: Build and load images into kind
+    cmds:
+      - docker build -t {{.REGISTRY}}/aegis-controller:{{.VERSION}} ./controller
+      - docker build -t {{.REGISTRY}}/aegis-ebpf-xdp:{{.VERSION}} ./data-plane/ebpf-xdp
+      - docker build -t {{.REGISTRY}}/aegis-ebpf-tc:{{.VERSION}} ./data-plane/ebpf-tc
+      - docker build -t {{.REGISTRY}}/aegis-wasm:{{.VERSION}} ./data-plane/wasm
+      - kind load docker-image {{.REGISTRY}}/aegis-controller:{{.VERSION}} {{.REGISTRY}}/aegis-ebpf-xdp:{{.VERSION}} {{.REGISTRY}}/aegis-ebpf-tc:{{.VERSION}} {{.REGISTRY}}/aegis-wasm:{{.VERSION}} --name aegis-dev
+
+  helm-install-crds:
+    desc: Install CRDs
+    cmds:
+      - kubectl apply -f crds/ --server-side=true
+
+  helm-deploy-dev:
+    desc: Deploy Aegis to dev cluster
+    cmds:
+      - helm upgrade --install aegis ./charts/aegis --namespace aegis-system --create-namespace --wait --timeout 5m \
+          --set controller.image={{.REGISTRY}}/aegis-controller:{{.VERSION}} \
+          --set ebpf.xdp.image={{.REGISTRY}}/aegis-ebpf-xdp:{{.VERSION}} \
+          --set ebpf.tc.image={{.REGISTRY}}/aegis-ebpf-tc:{{.VERSION}} \
+          --set wasm.image={{.REGISTRY}}/aegis-wasm:{{.VERSION}} \
+          --set controller.hotReload.enabled=true \
+          --set controller.logLevel=debug
+
+  dev-logs:
+    desc: Tail controller logs
+    cmds:
+      - kubectl logs -n aegis-system -l app.kubernetes.io/name=aegis-controller -f --tail=100
+
+  dev-shell:
+    desc: Shell into controller pod
+    cmds:
+      - kubectl exec -n aegis-system -it deploy/aegis-controller -- sh
+
+  # ============================================================
+  # BUILD
+  # ============================================================
+  build:
+    desc: Build all components
+    cmds:
+      - task: go-build
+      - task: rust-build
+
+  go-build:
+    desc: Build Go binaries
+    cmds:
+      - CGO_ENABLED=0 go build -ldflags="-s -w -X main.version={{.VERSION}} -X main.commit={{.GIT_COMMIT}} -X main.date={{.BUILD_DATE}}" -o bin/aegis-controller ./controller/cmd/aegis-controller
+      - CGO_ENABLED=0 go build -ldflags="-s -w -X main.version={{.VERSION}} -X main.commit={{.GIT_COMMIT}} -X main.date={{.BUILD_DATE}}" -o bin/aegisctl ./cli
+
+  rust-build:
+    desc: Build Rust workspace
+    cmds:
+      - cargo build --workspace --release
+
+  # ============================================================
+  # TESTING & LINTING
+  # ============================================================
+  test:
+    desc: Run all tests
+    cmds:
+      - task: go-test
+      - task: rust-test
+
+  go-test:
+    desc: Run Go tests with coverage
+    cmds:
+      - go test -race -coverprofile=coverage-go.out ./controller/... ./cli/...
+      - go tool cover -func=coverage-go.out | grep total
+
+  rust-test:
+    desc: Run Rust tests
+    cmds:
+      - cargo test --workspace
+
+  go-lint:
+    desc: Lint Go code
+    cmds:
+      - golangci-lint run ./controller/... ./cli/...
+
+  rust-clippy:
+    desc: Lint Rust code
+    cmds:
+      - cargo clippy --workspace -- -D warnings
+
+  cel-lint:
+    desc: Validate CEL rules syntax
+    cmds:
+      - go run ./controller/cmd/cel-lint ./rules/...
+
+  # ============================================================
+  # SECURITY GATES
+  # ============================================================
+  security:
+    desc: Run all security checks
+    cmds:
+      - task: trivy-scan
+      - task: cargo-audit
+      - task: govulncheck
+
+  trivy-scan:
+    desc: Scan for vulnerabilities
+    cmds:
+      - trivy fs --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
+
+  cargo-audit:
+    desc: Audit Rust dependencies
+    cmds:
+      - cargo audit
+
+  govulncheck:
+    desc: Check Go vulnerabilities
+    cmds:
+      - govulncheck ./controller/... ./cli/...
+
+  # ============================================================
+  # EBPF VERIFICATION
+  # ============================================================
+  ebpf-verifier:
+    desc: Verify eBPF programs load on kernel matrix
+    cmds:
+      - task: ebpf-verify-kernel-5.10
+      - task: ebpf-verify-kernel-5.15
+      - task: ebpf-verify-kernel-6.1
+      - task: ebpf-verify-kernel-6.6
+
+  ebpf-verify-kernel-5.10:
+    desc: Verify eBPF on kernel 5.10
+    cmds:
+      - task: ebpf-verify-kernel KERNEL=5.10
+
+  ebpf-verify-kernel-5.15:
+    desc: Verify eBPF on kernel 5.15
+    cmds:
+      - task: ebpf-verify-kernel KERNEL=5.15
+
+  ebpf-verify-kernel-6.1:
+    desc: Verify eBPF on kernel 6.1
+    cmds:
+      - task: ebpf-verify-kernel KERNEL=6.1
+
+  ebpf-verify-kernel-6.6:
+    desc: Verify eBPF on kernel 6.6
+    cmds:
+      - task: ebpf-verify-kernel KERNEL=6.6
+
+  ebpf-verify-kernel:
+    desc: Verify eBPF on specific kernel
+    requires:
+      vars: ['KERNEL']
+    cmds:
+      - kind create cluster --name aegis-ebpf-test-{{.KERNEL}} --image kindest/node:v1.29.0 --config=scripts/kind-config.yaml --wait 60s
+      - kubectl apply -f ./deploy/ebpf-daemonset.yaml
+      - kubectl wait --for=condition=Ready pod -l app=aegis-ebpf -n kube-system --timeout=60s
+      - kubectl exec -n kube-system -l app=aegis-ebpf -- bpftool prog show | grep aegis
+      - kind delete cluster --name aegis-ebpf-test-{{.KERNEL}}
+
+  # ============================================================
+  # LOAD TESTING
+  # ============================================================
+  k6-load-test:
+    desc: Run k6 load test
+    cmds:
+      - k6 run --vus=50 --duration=60s ./benchmarks/scripts/smoke.js
+
+  bench:
+    desc: Run full benchmark suite
+    cmds:
+      - task: bench-throughput
+      - task: bench-latency
+      - task: bench-detection
+
+  # ============================================================
+  # RELEASE & SIGNING
+  # ============================================================
+  release:
+    desc: Build, sign, and publish release artifacts
+    cmds:
+      - task: build
+      - task: docker-build-multiarch
+      - task: cosign-sign
+      - task: slsa-provenance
+      - task: helm-package
+      - task: helm-publish
+
+  docker-build-multiarch:
+    desc: Build multi-arch Docker images
+    cmds:
+      - docker buildx build --platform linux/amd64,linux/arm64 -t {{.REGISTRY}}/aegis-controller:{{.VERSION}} --push ./controller
+      - docker buildx build --platform linux/amd64,linux/arm64 -t {{.REGISTRY}}/aegis-ebpf-xdp:{{.VERSION}} --push ./data-plane/ebpf-xdp
+      - docker buildx build --platform linux/amd64,linux/arm64 -t {{.REGISTRY}}/aegis-ebpf-tc:{{.VERSION}} --push ./data-plane/ebpf-tc
+      - docker buildx build --platform linux/amd64,linux/arm64 -t {{.REGISTRY}}/aegis-wasm:{{.VERSION}} --push ./data-plane/wasm
+
+  cosign-sign:
+    desc: Sign container images with cosign keyless
+    cmds:
+      - cosign sign --yes --annotations "slsa=true" {{.REGISTRY}}/aegis-controller:{{.VERSION}}
+      - cosign sign --yes --annotations "slsa=true" {{.REGISTRY}}/aegis-ebpf-xdp:{{.VERSION}}
+      - cosign sign --yes --annotations "slsa=true" {{.REGISTRY}}/aegis-ebpf-tc:{{.VERSION}}
+      - cosign sign --yes --annotations "slsa=true" {{.REGISTRY}}/aegis-wasm:{{.VERSION}}
+
+  slsa-provenance:
+    desc: Generate SLSA provenance
+    cmds:
+      - slsa-github-generator-generic build --provenance-format=json --output-path=intoto.jsonl
+
+  slsa-verify:
+    desc: Verify SLSA provenance
+    cmds:
+      - slsa-verifier verify-artifact --provenance-path=intoto.jsonl {{.REGISTRY}}/aegis-controller:{{.VERSION}}
+
+  helm-package:
+    desc: Package Helm chart
+    cmds:
+      - helm package ./charts/aegis --destination ./dist/helm --version {{.VERSION}} --app-version {{.VERSION}}
+
+  helm-publish:
+    desc: Publish Helm chart to OCI registry
+    cmds:
+      - helm push ./dist/helm/aegis-{{.VERSION}}.tgz oci://{{.REGISTRY}}/charts
+
+  # ============================================================
+  # FULL CI PIPELINE
+  # ============================================================
+  ci:
+    desc: Full CI pipeline (lint, test, build, security, verify)
+    cmds:
+      - task: cel-lint
+      - task: go-lint
+      - task: rust-clippy
+      - task: go-test
+      - task: rust-test
+      - task: go-build
+      - task: rust-build
+      - task: security
+      - task: ebpf-verifier
+      - task: k6-load-test
+      - task: cosign-sign
+      - task: slsa-verify
+
+  # ============================================================
+  # CLEANUP
+  # ============================================================
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - rm -rf bin/ dist/ coverage*.out
+      - cargo clean
+      - go clean -cache -modcache
+
+  kind-delete:
+    desc: Delete kind cluster
+    cmds:
+      - kind delete cluster --name aegis-dev
+
+  kind-delete-all:
+    desc: Delete all kind clusters
+    cmds:
+      - kind get clusters | xargs -I {} kind delete cluster --name {}

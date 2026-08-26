@@ -1,0 +1,136 @@
+# Default values for Aegis Helm chart
+# This is a YAML-formatted file.
+
+global:
+  imageRegistry: ghcr.io/amarilha/aegis
+  imageTag: dev
+  imagePullPolicy: IfNotPresent
+  logLevel: info
+
+# Controller (control plane)
+controller:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: aegis-controller
+    tag: ""
+    pullPolicy: ""
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  service:
+    type: ClusterIP
+    port: 8080
+    metricsPort: 9090
+  hotReload:
+    enabled: true
+  config:
+    git:
+      repo: ""
+      branch: main
+      path: rules/
+      syncInterval: 30s
+    cel:
+      maxCost: 1000000
+    distribution:
+      port: 8080
+
+# eBPF Data Plane (XDP + TC)
+ebpf:
+  enabled: true
+  xdp:
+    enabled: true
+    image:
+      repository: aegis-ebpf-xdp
+      tag: ""
+      pullPolicy: ""
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 256Mi
+      requests:
+        cpu: 200m
+        memory: 128Mi
+  tc:
+    enabled: true
+    image:
+      repository: aegis-ebpf-tc
+      tag: ""
+      pullPolicy: ""
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 256Mi
+      requests:
+        cpu: 200m
+        memory: 128Mi
+
+# WASM Data Plane (Deep Inspection)
+wasm:
+  enabled: true
+  image:
+    repository: aegis-wasm
+    tag: ""
+    pullPolicy: ""
+  replicaCount: 2
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+  envoy:
+    enabled: true
+    image: envoyproxy/envoy:v1.29-latest
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+
+# Observability
+observability:
+  enabled: true
+  prometheus:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+    rules:
+      enabled: true
+  openTelemetry:
+    enabled: true
+    collector:
+      enabled: false
+  grafana:
+    enabled: false
+    dashboards:
+      enabled: true
+
+# RBAC
+rbac:
+  enabled: true
+  create: true
+
+# Service Accounts
+serviceAccounts:
+  controller:
+    create: true
+    name: aegis-controller
+  ebpf:
+    create: true
+    name: aegis-ebpf
+  wasm:
+    create: true
+    name: aegis-wasm
+
+# Network Policies
+networkPolicies:
+  enabled: false
